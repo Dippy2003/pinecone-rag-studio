@@ -35,8 +35,12 @@ def _read_setting(
     if environment_value:
         return environment_value.strip()
 
-    if secrets:
-        secret_value = secrets.get(name)
+    if secrets is not None:
+        try:
+            secret_value = secrets.get(name)
+        except Exception:
+            # Streamlit's secrets proxy raises when no secrets file exists.
+            secret_value = None
         if secret_value:
             return str(secret_value).strip()
 
