@@ -1,77 +1,114 @@
-import os
+"""Streamlit entry point for Pinecone RAG Studio."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
 
 import streamlit as st
-from dotenv import load_dotenv
-from pinecone import Pinecone
+
+from src.config import AppConfig, load_config
+from src.pinecone_service import create_index_client
+from src.retrieval_service import search_notes
+from src.ui_helpers import render_debug_error, render_search_result
+
 
 st.set_page_config(
-    page_title="Smart Lecture Notes Search",
-    page_icon="📚"
+    page_title="Pinecone RAG Studio",
+    page_icon="📚",
+    layout="wide",
 )
 
-load_dotenv()
+DEFAULT_MODULES = [
+    "All modules",
+    "Data Analytics",
+    "Software Quality",
+    "Computer Architecture",
+    "Other uploaded module",
+]
 
-api_key = os.getenv("PINECONE_API_KEY")
 
-if not api_key:
-    st.error("PINECONE_API_KEY was not found.")
-    st.stop()
+def _streamlit_secrets() -> Mapping[str, Any]:
+    try:
+        return st.secrets
+    except Exception:
+        return {}
 
-pc = Pinecone(api_key=api_key)
 
-INDEX_NAME = "study-notes-search"
-NAMESPACE = "university-notes"
+@st.cache_resource
+def _load_index(config: AppConfig) -> Any:
+    return create_index_client(config)
 
-index = pc.Index(INDEX_NAME)
 
-st.title("📚 Smart Lecture Notes Search")
+config = load_config(_streamlit_secrets())
 
-st.write(
-    "Ask a question about Data Analytics, Software Quality "
-    "or Computer Architecture."
-)
+st.title("📚 Pinecone RAG Studio")
+st.write("Search your university lecture notes using meaning and metadata.")
 
-question = st.text_input(
-    "Enter your question",
-    placeholder="Example: What happens when the next instruction is unknown?"
-)
+with st.sidebar:
+    st.header("Search settings")
+    module_option = st.selectbox("Selected module", DEFAULT_MODULES)
+    custom_module = ""
+    if module_option == "Other uploaded module":
+        custom_module = st.text_input("Module name")
 
-if st.button("Search Notes"):
-    if not question.strip():
-        st.warning("Please enter a question.")
+    show_debug = st.toggle("Show technical details", value=False)
+    st.divider()
+    st.caption(f"Index: {config.index_name}")
+    st.caption(f"Namespace: {config.namespace}")
+    if config.pinecone_api_key:
+        st.success("Pinecone is configured")
+    else:
+        st.error("Pinecone API key is missing")
+
+selected_module = None
+if module_option == "Other uploaded module":
+    selected_module = custom_module.strip() or None
+elif module_option != "All modules":
+    selected_module = module_option
+
+st.subheader("🔎 Search Notes")
+with st.form("search_notes_form"):
+    question = st.text_input(
+        "Ask a question",
+        placeholder="Example: What happens when the next instruction is unknown?",
+    )
+    search_submitted = st.form_submit_button("Search notes")
+
+if search_submitted:
+    if module_option == "Other uploaded module" and not selected_module:
+        st.warning("Enter the uploaded module name you want to search.")
+    elif not config.pinecone_api_key:
+        st.error(
+            "Add PINECONE_API_KEY to your .env file or Streamlit secrets "
+            "before searching."
+        )
     else:
         try:
-            results = index.search(
-                namespace=NAMESPACE,
-                query={
-                    "top_k": 5,
-                    "inputs": {
-                        "text": question
-                    }
-                }
-            )
+            with st.spinner("Searching your lecture notes..."):
+                results = search_notes(
+                    index=_load_index(config),
+                    namespace=config.namespace,
+                    text_field=config.text_field,
+                    question=question,
+                    module=selected_module,
+                    top_k=5,
+                )
 
-            hits = results["result"]["hits"]
-
-            if not hits:
-                st.info("No matching notes were found.")
+            if not results:
+                module_message = (
+                    f" in {selected_module}" if selected_module else ""
+                )
+                st.info(f"No matching notes were found{module_message}.")
             else:
                 st.subheader("Most relevant notes")
-
-                for number, hit in enumerate(hits, start=1):
-                    fields = hit.fields
-
-                    with st.container(border=True):
-                        st.markdown(
-                            f"### {number}. {fields.get('topic', 'Note')}"
-                        )
-
-                        st.write(fields.get("chunk_text", ""))
-
-                        st.caption(
-                            f"Module: {fields.get('module', 'Unknown')} | "
-                            f"Similarity score: {hit.score:.4f}"
-                        )
-
+                for number, result in enumerate(results, start=1):
+                    render_search_result(result, number)
+        except ValueError as error:
+            st.warning(str(error))
         except Exception as error:
-            st.error(f"Search failed: {error}")
+            st.error(
+                "Search could not be completed. Check the Pinecone settings "
+                "and try again."
+            )
+            render_debug_error(error, show_debug)

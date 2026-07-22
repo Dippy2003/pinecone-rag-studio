@@ -14,5 +14,6 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .streamlit/secrets.toml
+tmp/
 .DS_Store
 Thumbs.db
