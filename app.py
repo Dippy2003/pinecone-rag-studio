@@ -30,7 +30,9 @@ DEFAULT_MODULES = [
 
 def _streamlit_secrets() -> Mapping[str, Any]:
     try:
-        return st.secrets
+        # Converting inside the try block forces Streamlit's lazy secrets proxy
+        # to parse here, where a missing secrets file can be handled safely.
+        return dict(st.secrets)
     except Exception:
         return {}
 
